@@ -60,6 +60,13 @@ jobs:
         nway-write-header.py COSMOS_IRAC.fits    IRAC 2
         nway-write-header.py COSMOS_XMM.fits     XMM  2
 
+    - name: Generate healpix density map
+      working-directory: doc
+      run: |
+        python example_localdensity.py COSMOS_XMM.fits --nside 128 --out=xmm-density.fits --plot
+        test -s xmm-density.fits
+        test -s xmm-density_map.pdf
+
     - name: creating offset catalogues
       working-directory: doc
       run: |
