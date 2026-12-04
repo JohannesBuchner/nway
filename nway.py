@@ -11,8 +11,11 @@ import argparse
 import sys
 
 import astropy.io.fits as pyfits
+import astropy.units as u
+import healpy
 import numpy
 import tqdm
+from astropy.coordinates import SkyCoord
 from numpy import exp, log10, pi
 
 import nwaylib.bayesdistance as bayesdist
@@ -97,6 +100,32 @@ def make_errors_table_matrix(table_names, pos_errors):
 		errors.append((table_errors_ra, table_errors_dec, table_errors_rho))
 	return errors, (not rotated) and symmetric
 
+
+def sample_density_map(filename, coordinates):
+	"""Sample a HEALPix FITS map in sources per steradian at ICRS positions."""
+	density_map, header = healpy.read_map(filename, nest=None, h=True)
+	header = dict(header)
+	ordering = header['ORDERING']
+	if ordering not in ('NESTED', 'RING'):
+		raise ValueError('Unsupported HEALPix ordering "%s".' % ordering)
+	frame = header.get('COORDSYS', 'C')
+	if frame == 'G':
+		coordinates = coordinates.galactic
+	elif frame != 'C':
+		raise ValueError('Unsupported HEALPix coordinate system "%s".' % frame)
+	angles = coordinates.spherical
+	pixels = healpy.ang2pix(healpy.get_nside(density_map), angles.lon.deg, angles.lat.deg,
+		nest=ordering == 'NESTED', lonlat=True)
+	density = numpy.asarray(density_map[pixels], dtype=float)
+	missing = healpy.mask_bad(density)
+	if numpy.any(~missing & (~numpy.isfinite(density) | (density < 0))):
+		raise ValueError('Sampled densities must be finite and non-negative or HEALPix UNSEEN.')
+
+	unit_key = 'TUNIT2' if header.get('INDXSCHM') == 'EXPLICIT' else 'TUNIT1'
+	density[missing] = numpy.nan
+	return density * u.Unit(header.get(unit_key, 'sr-1')).to(u.sr**-1)
+
+
 # set up program arguments
 
 
@@ -125,6 +154,9 @@ parser.add_argument('--mag-exclude-radius', default=None, type=float,
 
 parser.add_argument('--prior-completeness', metavar='COMPLETENESS', default="1", type=str,
 	help='expected matching completeness of sources (prior)')
+
+parser.add_argument('--local-density', metavar=('CATALOGUE', 'MAP'), nargs=2, action='append', default=[],
+	help='use a HEALPix FITS map of sources per steradian for a counterpart catalogue (repeatable)')
 
 parser.add_argument('--ignore-unrelated-associations', dest='consider_unrelated_associations', action='store_false',
 	help='Ignore in the calculation source pairings unrelated to the primary source (not recommended)')
@@ -201,6 +233,15 @@ for fitsname in filenames:
 source_densities_plus[0] = source_densities[0]
 source_densities_plus = numpy.array(source_densities_plus)
 
+local_density_maps = {}
+for name, filename in args.local_density:
+	if name not in table_names[1:]:
+		parser.error('Unknown counterpart catalogue for --local-density: "%s".' % name)
+	ti = table_names.index(name, 1)
+	if ti in local_density_maps:
+		parser.error('Multiple local density maps specified for catalogue "%s".' % name)
+	local_density_maps[ti] = filename
+
 if ':' in args.prior_completeness:
 	prior_completeness = numpy.array([1.0] + [float(pc) for pc in args.prior_completeness.split(':')])
 	if len(prior_completeness) != len(filenames):
@@ -269,6 +310,31 @@ results, columns, match_header = match.match_multiple(tables, table_names, match
 table = match.fits_from_columns(pyfits.ColDefs(columns)).data
 
 assert len(table) > 0, 'No matches.'
+
+if local_density_maps:
+	_, primary_rows, primary_inverse = numpy.unique(
+		results[table_names[0]], return_index=True, return_inverse=True)
+	primary_ra = table[match_header['COLS_RA'].split()[0]][primary_rows]
+	primary_dec = table[match_header['COLS_DEC'].split()[0]][primary_rows]
+	primary_coordinates = SkyCoord(primary_ra, primary_dec, unit='deg', frame='icrs')
+	local_source_densities_plus = {
+		ti: numpy.broadcast_to(source_densities_plus[ti], len(table))
+		for ti in range(1, len(tables))
+	}
+	for ti, filename in local_density_maps.items():
+		print('    reading local-density map "%s" for catalogue "%s"' % (filename, table_names[ti]))
+		try:
+			density = sample_density_map(filename, primary_coordinates)
+		except (OSError, ValueError, KeyError, IndexError) as exc:
+			parser.error('Cannot use local density map "%s": %s' % (filename, exc))
+		# Convert sources per steradian to full-sky-equivalent counts, with the (N + 1) / N correction.
+		n = len(tables[ti])
+		if n == 0:
+			parser.error('Cannot use a local density map for an empty catalogue "%s".' % table_names[ti])
+		density_plus = numpy.maximum(density * (4 * pi * (n + 1) / n), 1)
+		# Use the uniform density for unsampled pixels.
+		density_plus[numpy.isnan(density)] = source_densities_plus[ti]
+		local_source_densities_plus[ti] = density_plus[primary_inverse]
 
 # first pass: find secure matches and secure non-matches
 print('Computing distance-based probabilities ...')
@@ -353,8 +419,14 @@ for case in range(2**(len(table_names)-1)):
 		log_bf[mask] = bayesdist.log_bf_elliptical(
 			separations_selected_ra, separations_selected_dec, errors_selected)
 
-	prior[mask] = source_densities[0] * numpy.prod(prior_completeness[table_mask]) / numpy.prod(source_densities_plus[table_mask])
-	assert numpy.isfinite(prior[mask]).all(), (source_densities, prior_completeness[table_mask], numpy.prod(source_densities_plus[table_mask]))
+	if local_density_maps:
+		counterparts = numpy.flatnonzero(table_mask[1:]) + 1
+		density_product = numpy.prod([local_source_densities_plus[ti][mask] for ti in counterparts], axis=0)
+		prior[mask] = numpy.prod(prior_completeness[table_mask]) / density_product
+	else:
+		# original prior
+		prior[mask] = source_densities[0] * numpy.prod(prior_completeness[table_mask]) / numpy.prod(source_densities_plus[table_mask])
+		assert numpy.isfinite(prior[mask]).all(), (source_densities, prior_completeness[table_mask], numpy.prod(source_densities_plus[table_mask]))
 
 assert numpy.isfinite(prior).all(), (prior, log_bf)
 assert numpy.isfinite(log_bf).all(), (prior, log_bf)
@@ -391,7 +463,13 @@ if args.consider_unrelated_associations:
 					# ok, this is helpful.
 					# identify the separations and errors
 					# identify the prior
-					prior_j = source_densities[augmented_cats[0]] / numpy.prod(source_densities_plus[augmented_cats])
+					if local_density_maps:
+						# The first catalogue's density cancels except for its N / (N + 1) factor.
+						first = augmented_cats[0]
+						density_product = numpy.prod([local_source_densities_plus[k][j] for k in augmented_cats[1:]])
+						prior_j = (source_densities[first] / source_densities_plus[first]) / density_product
+					else:
+						prior_j = source_densities[augmented_cats[0]] / numpy.prod(source_densities_plus[augmented_cats])
 					# compute a log_bf
 					if simple_errors:
 						errors_selected = [[errors[k][j]] for k in augmented_cats]

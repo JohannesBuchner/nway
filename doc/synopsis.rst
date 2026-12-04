@@ -22,6 +22,12 @@ Program Arguments
 #. ``python ../nway.py --prior-completeness 1`` ... set expected
    matching completeness (default: 1)
 
+#. ``python ../nway.py --local-density CATALOGUE MAP`` ... use a HEALPix
+   FITS density map for a counterpart catalogue when computing association
+   priors. Repeat the option to supply maps for several counterpart
+   catalogues. See :ref:`local-source-density` for the map format and
+   a worked example.
+
 #. ``python ../nway.py --mag MAGCOLUMN MAGFILE`` ... name of
    <table>:<column> for magnitude biasing, and file name for magnitude
    histogram (use auto for auto-computation within mag-radius). Example:

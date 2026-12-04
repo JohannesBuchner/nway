@@ -9,6 +9,7 @@ nway - the versatile catalogue matching tool
    getstarted
    installation
    matching
+   localdensity
    nwayml
    synopsis
    api
