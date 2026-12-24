@@ -225,3 +225,36 @@ def test_ell_semdef_pos():
 	print(q2, (q2>=0).all())
 	assert (q>=0).all()
 	assert (q2>=0).all()
+
+def test_ell_separation_direction():
+	# one elongated error ellipse matched to a well-known position.
+	# A step d along an axis with total variance s^2 lowers ln(BF) by d^2 / (2 s^2).
+	one = numpy.ones(1)
+	zero = numpy.zeros(1)
+	step = 5 * one
+	diag = step / 2**0.5
+	sigma_long, sigma_short, sigma_other = 10., 1., 0.1
+	other = (sigma_other * one, sigma_other * one, zero)
+	expect_long = -step**2 / 2 / (sigma_long**2 + sigma_other**2) * numpy.log10(numpy.e)
+	expect_short = -step**2 / 2 / (sigma_short**2 + sigma_other**2) * numpy.log10(numpy.e)
+
+	cases = [
+		# sigma_RA > sigma_DEC, no rotation
+		((sigma_long * one, sigma_short * one, zero), (step, zero), (zero, step)),
+		# major axis at position angle 0, i.e., along DEC
+		(convert_from_ellipse(sigma_long * one, sigma_short * one, 0), (zero, step), (step, zero)),
+		# major axis at position angle 90 degrees, i.e., along RA
+		(convert_from_ellipse(sigma_long * one, sigma_short * one, numpy.pi / 2), (step, zero), (zero, step)),
+		# major axis at position angle 45 degrees (North-East)
+		(convert_from_ellipse(sigma_long * one, sigma_short * one, numpy.pi / 4), (diag, diag), (diag, -diag)),
+	]
+	for ell, along_long, along_short in cases:
+		pos_errors = [ell, other]
+		bf_center = log_bf_elliptical([[None, zero]], [[None, zero]], pos_errors)
+		bf_long = log_bf_elliptical([[None, along_long[0]]], [[None, along_long[1]]], pos_errors)
+		bf_short = log_bf_elliptical([[None, along_short[0]]], [[None, along_short[1]]], pos_errors)
+		print(bf_center, bf_long, bf_short)
+		test.assert_almost_equal(bf_long - bf_center, expect_long)
+		test.assert_almost_equal(bf_short - bf_center, expect_short)
+		# a step along the long axis is more plausible than along the short axis
+		assert (bf_long > bf_short).all(), (bf_long, bf_short)

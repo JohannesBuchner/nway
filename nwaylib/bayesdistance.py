@@ -241,7 +241,8 @@ def log_bf_elliptical(separations_ra, separations_dec, pos_errors):
 				# ratio of circular error to directional error:
 				# combine the uncertainties by adding the variances
 				dist_ratio = (circ_pos_errors[i]**2 + circ_pos_errors[j]**2) / (1/wi + 1/wj)
-				# provide new separation
-				new_separations[i][j] = d * dist_ratio**-0.5
+				# provide new separation: a large error along the separation
+				# (small ratio) makes the sources effectively closer
+				new_separations[i][j] = d * dist_ratio**0.5
 
 	return log_bf(new_separations, circ_pos_errors)
